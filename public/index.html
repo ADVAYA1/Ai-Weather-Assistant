@@ -1,0 +1,288 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI Weather Assistant</title>
+    <style>
+      /* Light purple background and particles container */
+      body { font-family: Arial, sans-serif; padding: 1rem; margin: 0; background-color: #f3e6ff; }
+      button { font-size: 1rem; padding: .5rem 1rem; }
+      #log { margin-top: 1rem; }
+      /* Full-screen particles behind the UI */
+      #tsparticles { position: fixed; inset: 0; z-index: 0; }
+      /* Foreground app container sits above particles */
+      #app { position: relative; z-index: 1; }
+    </style>
+  </head>
+  <body>
+    <div id="tsparticles"></div>
+    <div id="app">
+      <h1>AI Weather Assistant</h1>
+    <p>Click the mic and speak: e.g., "What's the weather in Mumbai"</p>
+    <div>
+      <button id="mic">🎤 Start Listening</button>
+      <button id="stop">⏹ Stop</button>
+      <button id="testText">Send Text</button>
+    </div>
+    <div style="margin-top:.5rem;">
+      <input id="textInput" placeholder="Type or edit recognized text" style="width:60%" />
+      <select id="whenSelect"><option value="today">Today</option><option value="tomorrow">Tomorrow</option><option value="7day">7-Day</option></select>
+    </div>
+    <div id="log"></div>
+    </div>
+
+    <script src="https://unpkg.com/compromise@13.11.3/builds/compromise.min.js"></script>
+    <!-- tsParticles (bundle) via CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/tsparticles@2.11.1/tsparticles.bundle.min.js"></script>
+    <script>
+      // Initialize tsParticles with a gentle, continuous-moving particle background
+      window.addEventListener('load', () => {
+        if (window.tsParticles) {
+          tsParticles.load('tsparticles', {
+            fullScreen: { enable: false },
+            detectRetina: true,
+            fpsLimit: 60,
+            particles: {
+              number: { value: 60, density: { enable: true, area: 800 } },
+              color: { value: ['#ff2d86', '#ff4da6', '#e60073'] },
+              shape: { type: 'circle' },
+              opacity: { value: 0.7, random: { enable: true, minimumValue: 0.4 } },
+              size: { value: { min: 1, max: 4 } },
+              links: { enable: true, distance: 120, color: '#ff2d86', opacity: 0.25, width: 1 },
+              move: { enable: true, speed: 0.8, direction: 'none', random: false, straight: false, outModes: { default: 'out' } }
+            },
+            interactivity: {
+              detectsOn: 'canvas',
+              events: {
+                onHover: { enable: true, mode: 'repulse' },
+                onClick: { enable: true, mode: 'push' },
+                resize: true
+              },
+              modes: {
+                repulse: { distance: 80, duration: 0.4 },
+                push: { quantity: 4 }
+              }
+            },
+            background: { color: '#f3e6ff' }
+          });
+        }
+      });
+    </script>
+    <script>
+      const micBtn = document.getElementById('mic');
+      const stopBtn = document.getElementById('stop');
+      const testTextBtn = document.getElementById('testText');
+      const textInput = document.getElementById('textInput');
+      const whenSelect = document.getElementById('whenSelect');
+      const log = document.getElementById('log');
+
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      let recognition;
+      if (SpeechRecognition) {
+        recognition = new SpeechRecognition();
+        recognition.lang = 'en-IN';
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+      } else {
+        log.innerText = 'SpeechRecognition not supported in this browser. The app will still work with typed input.';
+      }
+
+      function appendLog(msg) {
+        const el = document.createElement('div');
+        el.textContent = msg;
+        log.appendChild(el);
+      }
+
+      let finalTranscript = '';
+
+      if (recognition) {
+        recognition.onresult = (event) => {
+          let interim = '';
+          for (let i = event.resultIndex; i < event.results.length; ++i) {
+            if (event.results[i].isFinal) {
+              finalTranscript += event.results[i][0].transcript;
+            } else {
+              interim += event.results[i][0].transcript;
+            }
+          }
+          textInput.value = (finalTranscript + ' ' + interim).trim();
+        };
+
+        recognition.onerror = (e) => {
+          appendLog('Recognition error: ' + e.error);
+        };
+
+        recognition.onend = () => {
+          if (!finalTranscript) appendLog('No speech recognized. Try speaking clearly.');
+        };
+      }
+
+      micBtn.onclick = () => {
+        finalTranscript = '';
+        if (recognition) recognition.start();
+        appendLog('Listening...');
+      };
+      stopBtn.onclick = () => {
+        if (recognition) recognition.stop();
+        appendLog('Stopped.');
+      };
+
+      testTextBtn.onclick = () => {
+        const text = textInput.value.trim();
+        if (!text) { appendLog('Please type or speak something first.'); return; }
+        handleUserText(text, whenSelect.value);
+      };
+
+      // Extract city using strict rules + compromise places detection
+      function extractCity(text) {
+        if (!text) return null;
+        // normalize
+        let t = text.replace(/[?.,!]/g, '').trim();
+        // remove common time tokens
+        t = t.replace(/\b(today|tomorrow|tonight|this evening|this morning)\b/ig, '').trim();
+
+        // If the text contains question words or verbs without a location preposition, don't assume it's a city
+        const genericPattern = /\b(what|when|will|is|are|there|any|how|who|why|where|should|could|would|can)\b/i;
+        const hasLocationPreposition = /\b(in|at|for|near|around)\b/i.test(t);
+
+        // First: explicit pattern 'in <city>' or 'at <city>' near end
+        const m = t.match(/\b(?:in|at|for|near|around)\s+([A-Za-z ]{2,60})$/i);
+        if (m) return m[1].trim();
+
+        // If there's no location preposition but the sentence looks generic, avoid guessing
+        if (!hasLocationPreposition && genericPattern.test(t)) {
+          // try NER as a last resort, but validate the result
+          try {
+            const doc = nlp(t);
+            const places = doc.places().out('array');
+            if (places && places.length) {
+              const candidate = places[0].trim();
+              if (isReasonableCity(candidate)) return candidate;
+            }
+          } catch (e) {}
+          return null;
+        }
+
+        // If sentence is very short (single token or two tokens) assume user said a city
+        const words = t.split(/\s+/).filter(Boolean);
+        if (words.length <= 2 && isReasonableCity(t)) return t;
+
+        // Try NER for places and validate
+        try {
+          const doc = nlp(t);
+          const places = doc.places().out('array');
+          if (places && places.length) {
+            const candidate = places[0].trim();
+            if (isReasonableCity(candidate)) return candidate;
+          }
+        } catch (e) {}
+
+        return null;
+      }
+
+      function isReasonableCity(s) {
+        if (!s) return false;
+        // reject if contains digits or too short
+        if (/\d/.test(s)) return false;
+        if (s.length < 2 || s.length > 60) return false;
+        // reject common non-city words
+        const stop = ['what','will','be','rain','today','tomorrow','weather','there','any','is','how','about','will','it','be','the','for','hello','hi','please'];
+        const low = s.toLowerCase();
+        for (const w of stop) if (low.includes(w)) return false;
+        // must contain at least one vowel
+        if (!/[aeiou]/i.test(s)) return false;
+        return true;
+      }
+
+      async function handleUserText(text, when) {
+        appendLog('User: ' + text);
+        // detect when from text if not provided explicitly
+        if (!when || when === 'today') {
+            if (/\b(7 ?day|7-day|7 days|7days|week|next 7|next seven|seven day|seven-day)\b/i.test(text)) {
+              when = '7day';
+            } else if (/tomorrow|next day|later|tomorrow morning|tomorrow evening/i.test(text)) {
+              when = 'tomorrow';
+            } else {
+              when = 'today';
+            }
+          }
+
+        const city = extractCity(text);
+        if (!city) {
+          const msg = 'I could not detect a city in your request. Please say "in <city>".';
+          appendLog('Assistant: ' + msg);
+          speak(msg);
+          return;
+        }
+
+        appendLog('Detected city: ' + city + ' (when=' + when + ')');
+
+        try {
+          const resp = await fetch(`/api/weather?city=${encodeURIComponent(city)}&when=${when}`);
+          const body = await resp.json();
+          if (!body.success) {
+            if (resp.status === 404) {
+              appendLog('Assistant: City not found.');
+              speak('City not found. Please try a different city name.');
+            } else {
+              appendLog('Assistant: Error: ' + (body.error || 'Unknown'));
+              speak('Sorry, I could not fetch the weather right now.');
+            }
+            return;
+          }
+
+          // Prefer server-provided spoken reply when available (more natural / may use Gemini)
+          let reply = body.reply || '';
+          if (!reply) {
+            // fallback to local reply generation
+            const loc = (body.data && body.data.location && body.data.location.name) ? body.data.location.name : city;
+            if (when === 'tomorrow' && body.data && body.data.forecast && body.data.forecast.day) {
+              const fd = body.data.forecast.day;
+              const chance = parseInt(fd.daily_chance_of_rain || 0, 10) || 0;
+              const temp = fd.avgtemp_c;
+              reply = `Tomorrow in ${loc}, there's a ${chance}% chance of rain with temperatures around ${temp}°C and ${fd.condition.text}.`;
+              if (chance >= 50) reply += ' You might want to carry an umbrella!';
+            } else if (when === '7day' && body.data && body.data.forecast && body.data.forecast.forecastday) {
+              // summarize 7-day locally if server didn't provide a reply
+              const days = body.data.forecast.forecastday;
+              let total = 0; let c = 0; let wettest = {chance: -1, date: null, cond: null};
+              for (const d of days) {
+                const day = d.day || {};
+                const avg = day.avgtemp_c || ((day.maxtemp_c + day.mintemp_c) / 2 || 0);
+                total += avg; c++;
+                const chance = parseInt(day.daily_chance_of_rain || 0, 10) || 0;
+                if (chance > wettest.chance) wettest = { chance, date: d.date, cond: day.condition && day.condition.text };
+              }
+              const avgTemp = Math.round((total / Math.max(1, c)) * 10) / 10;
+              reply = `Here's the 7-day forecast for ${loc}: average temperature around ${avgTemp}°C.`;
+              if (wettest.chance > 0) reply += ` The wettest day looks like ${wettest.date} with about ${wettest.chance}% chance of rain and ${wettest.cond}.`;
+            } else if (body.data && body.data.current) {
+              const cur = body.data.current;
+              const temp = cur.temp_c;
+              const cond = cur.condition && cur.condition.text ? cur.condition.text : '';
+              reply = `Let me check that for you... The weather in ${loc} is currently ${temp}°C and ${cond}.`;
+            }
+          }
+
+          appendLog('Assistant: ' + reply);
+          speak(reply);
+        } catch (err) {
+          appendLog('Assistant: Failed to get weather — ' + err.message);
+          speak('Sorry, I am having trouble contacting the weather service.');
+        }
+      }
+
+      function speak(text) {
+        if (!('speechSynthesis' in window)) {
+          appendLog('SpeechSynthesis not supported.');
+          return;
+        }
+        const ut = new SpeechSynthesisUtterance(text);
+        ut.lang = 'en-IN';
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(ut);
+      }
+    </script>
+  </body>
+</html>
